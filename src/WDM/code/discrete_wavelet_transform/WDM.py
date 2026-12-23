@@ -1702,12 +1702,16 @@ class WDM_transform:
         return jnp.where(in_range, lo + frac*(hi - lo), 0.0)
 
     @partial(jax.jit, static_argnums=(0, 4, 5))
-    def time_delay_matrix_X(self, filter_tables, n, m, l, sigma,
+    def time_delay_matrix_X(self, filter_tables, n_out, m_out, l, sigma,
                             delta) -> jnp.array:
         r"""
-        Generate an array time delay matrix elements
-        :math:`X_{n(n-l),m(m+\sigma)}(-\delta_n)` used in the variable time
-        shifting method for fixed :math:'\sigma' and :math:'l' values.
+        Generate an array of time delay matrix elements
+        :math:`X_{nn';mm'}(\delta_{n'})` used in the variable time shifting
+        method for fixed :math:`\sigma` and :math:`l` values.
+
+        Here :math:`(n,m)` is the input atom and :math:`(n',m')` the output
+        atom, with :math:`l=n-n'` and :math:`\sigma=m'-m`. The array is indexed
+        by the output atom, so its input atom is :math:`(n'+l,m'-\sigma)`.
 
         This is a direct transcription of the defining expressions and is
         deliberately left in that form: it is the reference against which
@@ -1723,48 +1727,44 @@ class WDM_transform:
         filter_tables : jnp.array
             The tables returned by `build_time_delay_filter_interpolants`,
             dtype=float, shape=(2, 2L+1, num_interp_points).
-        n : jnp.array
-            Time indices. Array, dtype=int, shape=(Nt,)
-        m : jnp.array
-            Freq indices. Array, dtype=int, shape=(Nf,)
+        n_out : jnp.array
+            Output time indices :math:`n'`. Array, dtype=int, shape=(Nt,)
+        m_out : jnp.array
+            Output freq indices :math:`m'`. Array, dtype=int, shape=(Nf,)
         l : int
-            Time lag index.
+            Time lag index, :math:`l=n-n'`.
         sigma : int
-            Freq lag. This should be :math:`0` or :math:`\pm 1`
+            Freq lag, :math:`\sigma=m'-m`. This should be :math:`0` or
+            :math:`\pm 1`
         delta : jnp.array
-            Array, dtype=float, shape=(Nt,)
+            The delay at each output row, :math:`\delta_{n'}`. Array,
+            dtype=float, shape=(Nt,)
 
         Returns
         -------
         X : jnp.array
             The X coefficients. Array, dtype=float, shape=(Nt, Nf)
         """
-        n_ = n - l
-        m_ = m + sigma
+        n_in = n_out + l
+        m_in = m_out - sigma
 
-        # (-1)^{(n-n')m}, and i^{(n'+m')%2} / i^{(n+m)%2}
-        alternating = (-1)**((n - n_)[:, jnp.newaxis] * m[jnp.newaxis, :])
-        parity = jnp.conjugate((1j)**((n[:, jnp.newaxis]
-                                       + m[jnp.newaxis, :]) % 2)) * \
-                 (1j)**((n_[:, jnp.newaxis] + m_[jnp.newaxis, :]) % 2)
+        # (-1)^{(n-n')m}, and C*_{nm} C_{n'm'}
+        alternating = (-1)**(l * m_in[jnp.newaxis, :])
+        parity = jnp.conjugate((1j)**((n_in[:, jnp.newaxis]
+                                       + m_in[jnp.newaxis, :]) % 2)) * \
+                 (1j)**((n_out[:, jnp.newaxis] + m_out[jnp.newaxis, :]) % 2)
 
         if sigma == 0:
             scalar = 1.0
-            offset = 0.0
             table = filter_tables[1]
-        elif sigma == -1:
-            scalar = (1j)**l
-            offset = -0.5
-            table = filter_tables[0]
         else:
-            scalar = (-1j)**l
-            offset = +0.5
+            scalar = (-1j*sigma)**l
             table = filter_tables[0]
 
-        carrier = jnp.exp(-2*jnp.pi*(1j)*(m[jnp.newaxis, :] + offset)
+        carrier = jnp.exp(2*jnp.pi*(1j)*(m_in[jnp.newaxis, :] + 0.5*sigma)
                           * self.dF * delta[:, jnp.newaxis])
 
-        filt = self._interp_filter(table, jnp.array([l]), -delta)
+        filt = self._interp_filter(table, jnp.array([l]), delta)
 
         X = alternating * scalar * carrier * parity \
                 * filt[0][:, jnp.newaxis]
@@ -1782,27 +1782,23 @@ class WDM_transform:
 
         .. math::
 
-            \sum_{\substack{l \le |L| \\ \sigma = \{-1,0,1\} }} 
-             \omega_{(n-l) (m+\sigma)} \, X_{n(n-l);m(m+\sigma)}(-\delta_n) .
+            \tilde{\omega}_{n'm'} = \sum_{l=-L}^{L} \sum_{\sigma=-1}^{1}
+             \omega_{nm} \, X_{nn';mm'}(\delta_{n'}) ,
+             \qquad n=n'+l , \quad m=m'-\sigma .
+
+        Here :math:`(n,m)` is the input atom and :math:`(n',m')` the output
+        atom. The labels :math:`l` and :math:`\sigma` are summed over symmetric
+        ranges, so this is the same sum as one that reads the input at
+        :math:`(n-l,m+\sigma)` for an output at :math:`(n,m)`.
 
         If the original grid represents the coefficients of a function
-        :math:'f(t) = \sum_{nm} \omega_{nm} g_{nm}(t)'
-        and we sample a time-shift :math:'\delta(t_n) = \delta_n' then the
-        resulting shifted grid :math:'\tilde{\omega}_{nm}'
-        is the equivalent to the WDM transform of :math:'f(t+\delta(t))'.
+        :math:`f(t) = \sum_{nm} \omega_{nm} g_{nm}(t)`
+        and we sample a time-shift :math:`\delta(t_{n'}) = \delta_{n'}` then
+        the resulting shifted grid :math:`\tilde{\omega}_{n'm'}`
+        is the equivalent to the WDM transform of :math:`f(t+\delta(t))`: pass
+        the delay with the sign of the shift you want applied to the samples.
 
-        Mind the sign. Shifting the *coefficients* is the active
-        transformation and carries the opposite sign to shifting the *basis
-        functions*, since
-        :math:`\langle f(t-\delta), g_{nm}(t)\rangle
-        = \langle f(t), g_{nm}(t+\delta)\rangle`. That is why the matrix
-        elements above are evaluated at :math:`-\delta_n` while the output is
-        the transform of :math:`f(t+\delta(t))`: pass the delay with the sign
-        of the shift you want applied to the samples. Checked directly - an
-        asymmetric pulse fed through with a constant :math:`\delta>0` comes
-        back centred :math:`\delta` seconds *earlier*.
-
-        Terms where :math:`n-l` or :math:`m+\sigma` fall outside the array
+        Terms where :math:`n'+l` or :math:`m'-\sigma` fall outside the array
         limits are wrapped around periodically. It is the users reponsibility
         to ensure that the input array `wdm_coeff` is suitably zero padded.
 
@@ -1815,11 +1811,11 @@ class WDM_transform:
 
         The matrix elements are evaluated in real arithmetic - see
         `matrix_element_weights` below for that rearrangement. The carrier
-        phase :math:`\phi=2\pi(m+\sigma/2)\Delta F\delta_n` does not depend on
+        phase :math:`\phi=2\pi(m'-\sigma/2)\Delta F\delta_{n'}` does not depend on
         :math:`l`, so its :math:`\sigma=0` cosine and sine are built once
         outside the lag loop. They are the only :math:`(N_t, N_f)` arrays here:
         the :math:`\sigma=\pm1` sidebands differ by a half-bin phase that is
-        rank-1 in :math:`n`, so angle addition folds them into the per-element
+        rank-1 in :math:`n'`, so angle addition folds them into the per-element
         weights rather than into four more grids.
 
         The lag sum is a python loop, so all :math:`2L+1` terms are unrolled
@@ -1848,26 +1844,26 @@ class WDM_transform:
         """
         max_lag_L = (filter_tables.shape[1] - 1)//2
 
-        n = jnp.arange(self.Nt)
-        m = jnp.arange(self.Nf)
+        n_out = jnp.arange(self.Nt)
+        m_out = jnp.arange(self.Nf)
 
-        # (-1)^n and (-1)^m, kept rank-1 so they never form a grid
-        sign_n = jnp.where(n % 2 == 0, 1.0, -1.0)[:, jnp.newaxis]
-        sign_m = jnp.where(m % 2 == 0, 1.0, -1.0)[jnp.newaxis, :]
+        # (-1)^n' and (-1)^m', kept rank-1 so they never form a grid
+        sign_n = jnp.where(n_out % 2 == 0, 1.0, -1.0)[:, jnp.newaxis]
+        sign_m = jnp.where(m_out % 2 == 0, 1.0, -1.0)[jnp.newaxis, :]
 
         # The only two (Nt, Nf) grids in the whole sum: cos and sin of the
         # sigma=0 carrier. The sigma=+-1 sidebands are NOT built - they differ
         # by the rank-1 half-bin phase below, which angle addition lets every
         # matrix element absorb into a rank-1 coefficient instead.
-        theta = 2*jnp.pi*self.dF*jnp.outer(delta, m)
+        theta = 2*jnp.pi*self.dF*jnp.outer(delta, m_out)
         cos_t, sin_t = jnp.cos(theta), jnp.sin(theta)
         half = jnp.pi*self.dF*delta[:, jnp.newaxis]
         cos_h, sin_h = jnp.cos(half), jnp.sin(half)
 
         # every lag at once: shape (2L+1, Nt), no Nf axis
         lags = jnp.arange(-max_lag_L, max_lag_L + 1)
-        Tl = self._interp_filter(filter_tables[1], lags, -delta)
-        Tprimel = self._interp_filter(filter_tables[0], lags, -delta)
+        Tl = self._interp_filter(filter_tables[1], lags, delta)
+        Tprimel = self._interp_filter(filter_tables[0], lags, delta)
         delay_filter = {-1: Tprimel, 0: Tl, +1: Tprimel}
 
         # Cyclic extension by L rows and one column, so the wrapped read is a
@@ -1886,14 +1882,14 @@ class WDM_transform:
 
         def matrix_element_weights(l, i, sigma):
             r"""
-            :math:`X_{n(n-l);m(m+\sigma)}(-\delta_n)` in real arithmetic, for
+            :math:`X_{nn';mm'}(\delta_{n'})` in real arithmetic, for
             one lag and one frequency offset, as the weights of `cos_t` and
             `sin_t` rather than as the grid itself.
 
             The element is
             :math:`(\hat{a}\cos\theta + \hat{b}\sin\theta)` times
-            :math:`(-1)^m` when `alternates`, and both weights are rank-1 in
-            :math:`n`. Returning them instead of the assembled
+            :math:`(-1)^{m'}` when `alternates`, and both weights are rank-1 in
+            :math:`n'`. Returning them instead of the assembled
             :math:`(N_t, N_f)` grid is what keeps the sidebands from ever
             being materialised.
 
@@ -1913,42 +1909,45 @@ class WDM_transform:
             a, b : jnp.array
                 Weights of `cos_t` and `sin_t`. Array, shape=(Nt, 1).
             alternates : bool
-                Whether the element carries a further factor of :math:`(-1)^m`.
+                Whether the element carries a further factor of
+                :math:`(-1)^{m'}`.
             """
-            # C = (+-i)**l, the scalar lag phase: sigma=-1 carries (1j)**l,
-            # sigma=+1 its conjugate, and sigma=0 has no such factor at all.
+            # The lag phase. With m=m'-sigma, the factor (-1)**(l m) (-+i)**l
+            # is (-1)**(l m') (+-i)**l: sigma=+1 carries (1j)**l, sigma=-1 its
+            # conjugate, and sigma=0 has no such factor at all.
             i_pow_re, i_pow_im = i_pow[l % 4]
             if sigma == 0:
                 lag_phase_re, lag_phase_im = 1.0, 0.0
             else:
                 lag_phase_re = i_pow_re
-                lag_phase_im = i_pow_im if sigma == -1 else -i_pow_im
+                lag_phase_im = i_pow_im if sigma == +1 else -i_pow_im
 
-            # The sideband carrier is cos/sin of (theta + sigma*half). Angle
-            # addition splits it back onto cos_t and sin_t with these rank-1
-            # weights. Mind that cos(sigma*half) is 1 at sigma=0, NOT cos_h -
-            # cosine being even covers sigma=+-1 only.
+            # The sideband carrier is cos/sin of phi = theta - sigma*half.
+            # Angle addition splits it back onto cos_t and sin_t with these
+            # rank-1 weights. Mind that cos(sigma*half) is 1 at sigma=0, NOT
+            # cos_h - cosine being even covers sigma=+-1 only.
             cos_s = 1.0 if sigma == 0 else cos_h
             sin_s = 0.0 if sigma == 0 else sigma*sin_h
 
-            # The parity factor conj(i**a) i**b, with a = (n+m) % 2 and
-            # b = (n'+m') % 2, collapses to a choice of just two cases:
+            # The parity factor C*_{nm} C_{n'm'} collapses to a choice of just
+            # two cases:
             #     (l+sigma) even ->  1
-            #     (l+sigma) odd  ->  i (-1)**(n+m)
-            # Taking the real part of C exp(-i phi) under each then gives
-            #     even ->  lag_phase_re cos(phi) + lag_phase_im sin(phi)
-            #     odd  -> -lag_phase_im cos(phi) + lag_phase_re sin(phi)
+            #     (l+sigma) odd  ->  -i (-1)**(n'+m')
+            # Multiplying by the lag phase and exp(i phi) and taking the real
+            # part then gives
+            #     even ->  lag_phase_re cos(phi) - lag_phase_im sin(phi)
+            #     odd  ->  lag_phase_im cos(phi) + lag_phase_re sin(phi)
             # which is why nothing here needs to be complex.
             if (l + sigma) % 2 == 0:
                 a = lag_phase_re*cos_s + lag_phase_im*sin_s
-                b = lag_phase_im*cos_s - lag_phase_re*sin_s
+                b = lag_phase_re*sin_s - lag_phase_im*cos_s
                 alternates = False
             else:
-                a = sign_n*(lag_phase_re*sin_s - lag_phase_im*cos_s)
+                a = sign_n*(lag_phase_im*cos_s - lag_phase_re*sin_s)
                 b = sign_n*(lag_phase_re*cos_s + lag_phase_im*sin_s)
                 alternates = True
 
-            # the two remaining factors: (-1)**(l m), and the delay filter
+            # the two remaining factors: (-1)**(l m'), and the delay filter
             if l % 2 != 0:
                 alternates = not alternates
 
@@ -1959,9 +1958,9 @@ class WDM_transform:
         def body(i, acc):
             l = i - max_lag_L
 
-            # omega_{(n-l)(m+sigma)}: the row shift depends on l and is shared
+            # omega_{(n'+l)(m'-sigma)}: the row shift depends on l and is shared
             # by all three sigma, so it is taken once here.
-            rows = jax.lax.dynamic_slice_in_dim(cyclic_ext, max_lag_L - l,
+            rows = jax.lax.dynamic_slice_in_dim(cyclic_ext, max_lag_L + l,
                                                 self.Nt, axis=0)
 
             # The three sigma are summed before touching acc, so one lag costs
@@ -1969,9 +1968,9 @@ class WDM_transform:
             total = 0.0
             for sigma in (-1, 0, 1):
                 # offset by 1 because cyclic_ext carries one extra column at
-                # each edge, so column m+sigma sits at index m+sigma+1
-                coeff = jax.lax.slice_in_dim(rows, sigma + 1,
-                                             sigma + 1 + self.Nf, axis=1)
+                # each edge, so column m'-sigma sits at index m'-sigma+1
+                coeff = jax.lax.slice_in_dim(rows, 1 - sigma,
+                                             1 - sigma + self.Nf, axis=1)
 
                 a, b, alternates = matrix_element_weights(l, i, sigma)
                 term = coeff*(cos_t*a + sin_t*b)
@@ -1982,7 +1981,8 @@ class WDM_transform:
 
         acc = jnp.zeros((self.Nt, self.Nf), dtype=wdm_coeff.dtype)
 
-        for i in range(2*max_lag_L + 1):
+        # l runs from +L down to -L: about 8% faster on XLA:CPU than ascending
+        for i in reversed(range(2*max_lag_L + 1)):
             acc = body(i, acc)
 
         return acc

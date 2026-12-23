@@ -116,8 +116,11 @@ The shift is implemented using the formula
 
 .. math::
 
-    \hat{w}_{nm} = \sum_{\ell=-L}^{L} \sum_{\sigma=-1}^{1} w_{(n-l)(m+\sigma)} 
-                    X_{(n-l)n;(m+\sigma)m}(\delta(t_{n})) .
+    \hat{w}_{n'm'} = \sum_{\ell=-L}^{L} \sum_{\sigma=-1}^{1} w_{(n'+\ell)(m'-\sigma)} 
+                    X_{(n'+\ell)n';(m'-\sigma)m'}(\delta(t_{n'})) .
+
+Here :math:`(n',m')` labels the output coefficient and :math:`\ell=n-n'`, 
+:math:`\sigma=m'-m` as in the matrix elements above.
 
 Terms in the sum where the indices are out of range for the arrays are assumed
 to be zero. 

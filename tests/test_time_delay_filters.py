@@ -177,7 +177,8 @@ def test_time_delay_matrix_X_definitional_symmetry():
     which for the array-valued method means
 
     .. math::
-        X(l,\sigma;\delta)_{nm} = X(-l,-\sigma;-\delta)_{(n-l)(m+\sigma)} .
+        X(l,\sigma;\delta)_{n'm'}
+            = X(-l,-\sigma;-\delta)_{(n'+l)(m'-\sigma)} .
 
     This is a purely internal check - it needs no reference integral - and it
     catches sign errors and index offsets in the individual
@@ -199,7 +200,7 @@ def test_time_delay_matrix_X_definitional_symmetry():
                                           -delta*jnp.ones(wdm.Nt))
 
             eps = jnp.max(jnp.abs(lhs[12:21, 2:6]
-                                  - rhs[12-l:21-l, 2+sigma:6+sigma]))
+                                  - rhs[12+l:21+l, 2-sigma:6-sigma]))
 
             assert eps < 1.0e-12, \
                 f"X violates X_nn';mm'(dt)=X_n'n;m'm(-dt): {l=} {sigma=} {eps=}"
@@ -214,7 +215,8 @@ def test_time_delay_matrix_X_matches_direct_integral():
         X_{nn';mm'}(\delta t)=\int\mathrm{d}t\,
                               g_{nm}(t+\delta t)\,g^*_{n'm'}(t) ,
 
-    with :math:`n'=n-l`, :math:`m'=m+\sigma` and :math:`\delta t=-\delta`.
+    with :math:`n=n'+l` and :math:`m=m'-\sigma`, for a delay passed with the
+    same sign.
 
     Both :math:`m` and :math:`m'` are kept inside :math:`1\leq m\leq N_f-2`.
     The :math:`m=0` bin is excluded from the time-shift operation, so elements
@@ -238,22 +240,24 @@ def test_time_delay_matrix_X_matches_direct_integral():
             X = wdm.time_delay_matrix_X(tables, n_idx, m_idx, l, sigma,
                                         delta_t*jnp.ones(wdm.Nt))
 
-            for n in range(12, 21, 2):
-                for m in range(1, wdm.Nf-1):
+            for n_out in range(12, 21, 2):
+                for m_out in range(1, wdm.Nf-1):
 
-                    if not 1 <= m + sigma <= wdm.Nf-2:
+                    n_in, m_in = n_out + l, m_out - sigma
+
+                    if not 1 <= m_in <= wdm.Nf-2:
                         continue
 
-                    g_shifted = _spectral_shift(wdm, wdm.gnm(n, m), -delta_t)
-                    g_nprime_mprime = wdm.gnm(n-l, m+sigma)
+                    g_in = _spectral_shift(wdm, wdm.gnm(n_in, m_in), delta_t)
+                    g_out = wdm.gnm(n_out, m_out)
 
-                    X_direct = wdm.dt*jnp.sum(g_nprime_mprime*g_shifted)
+                    X_direct = wdm.dt*jnp.sum(g_in*g_out)
 
-                    assert jnp.isclose(X[n, m], X_direct, atol=1.0e-4,
+                    assert jnp.isclose(X[n_out, m_out], X_direct, atol=1.0e-4,
                                        rtol=1.0e-4), \
                         "X does not match the direct integral: " + \
-                        f"{n=} {m=} {l=} {sigma=}, " + \
-                        f"expression={X[n, m]}, integral={X_direct}"
+                        f"{n_out=} {m_out=} {l=} {sigma=}, " + \
+                        f"expression={X[n_out, m_out]}, integral={X_direct}"
 
 
 def test_apply_variable_time_shift_matches_X_reference():
@@ -261,8 +265,9 @@ def test_apply_variable_time_shift_matches_X_reference():
     The variable time shift is defined as the sum
 
     .. math::
-        \tilde{\omega}_{nm}=\sum_{l,\sigma}\omega_{(n-l)(m+\sigma)}\,
-                            X_{n(n-l);m(m+\sigma)}(-\delta_n) .
+        \tilde{\omega}_{n'm'}=\sum_{l,\sigma}\omega_{nm}\,
+                              X_{nn';mm'}(\delta_{n'}) , \qquad
+        n=n'+l , \quad m=m'-\sigma .
 
     Check that `apply_variable_time_shift` reproduces that sum when it is
     assembled explicitly from `time_delay_matrix_X`. This pins the optimised
@@ -285,9 +290,9 @@ def test_apply_variable_time_shift_matches_X_reference():
         for sigma in (-1, 0, 1):
             X = wdm.time_delay_matrix_X(tables, n_idx, m_idx, l, sigma, delta)
 
-            # omega_{(n-l)(m+sigma)}, wrapped periodically
-            coeff = jnp.roll(jnp.roll(wdm_coeff, shift=l, axis=0),
-                             shift=-sigma, axis=1)
+            # omega_{(n'+l)(m'-sigma)}, wrapped periodically
+            coeff = jnp.roll(jnp.roll(wdm_coeff, shift=-l, axis=0),
+                             shift=sigma, axis=1)
 
             reference = reference + coeff*X
 
