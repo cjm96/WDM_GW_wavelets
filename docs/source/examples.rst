@@ -16,3 +16,4 @@ The following example notebooks from the repository demonstrate the use of the W
    wavelet_transform_examples.ipynb
    time_delay_filters_demo.ipynb
    variable_time_shift_example.ipynb
+   variable_time_shift_first_order_example.ipynb

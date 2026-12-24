@@ -1555,10 +1555,12 @@ class WDM_transform:
         Returns
         -------
         filter_tables : jnp.array
-            dtype=float, shape=(2, 2L+1, num_interp_points). Index 0 is
-            :math:`T'_l`, index 1 is :math:`T_l`. Also stored as
-            `self.filter_tables`, but the returned value is what should be
-            passed to the methods that use it - see the note below them.
+            dtype=float, shape=(6, 2L+1, num_interp_points). Index 0 is
+            :math:`T'_l`, index 1 is :math:`T_l`; the other four, used by the
+            first-order shift, are listed in `filters.filter_functions`. Also
+            stored as `self.filter_tables`, but the returned value is what
+            should be passed to the methods that use it - see the note below
+            them.
         """
         assert max_lag_L > 0, \
                         "Max lag must be positive"
@@ -1573,7 +1575,7 @@ class WDM_transform:
                                               +0.5*self.dT,
                                               self.num_interp_points)
 
-        # shape (2, 2L+1, num_interp_points); index 0 is T', index 1 is T
+        # shape (6, 2L+1, num_interp_points); index 0 is T', index 1 is T
         self.filter_tables = build_filter_tables(
                                 jnp.arange(-self.max_lag_L, self.max_lag_L+1),
                                 self.delta_interp_grid/self.dT,
@@ -1612,7 +1614,7 @@ class WDM_transform:
         ----------
         filter_tables : jnp.array
             The tables returned by `build_time_delay_filter_interpolants`,
-            dtype=float, shape=(2, 2L+1, num_interp_points).
+            dtype=float, shape=(6, 2L+1, num_interp_points).
         lag_index_l : jnp.array
             Array of lag indices, dtype=int, shape=(A,)
         delta : jnp.array
@@ -1637,7 +1639,7 @@ class WDM_transform:
         ----------
         filter_tables : jnp.array
             The tables returned by `build_time_delay_filter_interpolants`,
-            dtype=float, shape=(2, 2L+1, num_interp_points).
+            dtype=float, shape=(6, 2L+1, num_interp_points).
         lag_index_l : jnp.array
             Array of lag indices, dtype=int, shape=(A,)
         delta : jnp.array
@@ -1726,7 +1728,7 @@ class WDM_transform:
         ----------
         filter_tables : jnp.array
             The tables returned by `build_time_delay_filter_interpolants`,
-            dtype=float, shape=(2, 2L+1, num_interp_points).
+            dtype=float, shape=(6, 2L+1, num_interp_points).
         n_out : jnp.array
             Output time indices :math:`n'`. Array, dtype=int, shape=(Nt,)
         m_out : jnp.array
@@ -1770,6 +1772,83 @@ class WDM_transform:
                 * filt[0][:, jnp.newaxis]
 
         return jnp.real(X)
+
+    @partial(jax.jit, static_argnums=(0, 4, 5))
+    def delay_rate_matrix_K(self, filter_tables, n_out, m_out, l, sigma,
+                            delta) -> jnp.array:
+        r"""
+        Generate an array of the delay-rate matrix elements
+
+        .. math::
+            K_{nn';mm'}(\delta_{n'}) = \int\mathrm{d}t\,(t-t_{n'})\,
+                        \dot{g}_{nm}(t+\delta_{n'})\,g_{n'm'}(t) ,
+
+        for fixed :math:`\sigma` and :math:`l` values. They multiply
+        :math:`\dot{\delta}_{n'}` in the first-order time shift. The labels are
+        those of `time_delay_matrix_X`.
+
+        With :math:`x=l-\delta_{n'}/\Delta T` and :math:`c=m+\sigma/2`, where
+        :math:`m` is the input band, the elements are
+
+        .. math::
+            K = \tfrac12\,\mathrm{Re}\left\{C_{nm}C^*_{n'm'}\,e^{i\pi cx}
+                \left[-(1+i\pi cx)F - x\frac{\mathrm{d}F}{\mathrm{d}x}
+                +\sigma\left(cQ+\frac{1}{i\pi}\frac{\mathrm{d}Q}{\mathrm{d}x}
+                \right)\right]\right\} ,
+
+        with :math:`F=T` for :math:`\sigma=0` and :math:`F=T'` for
+        :math:`\sigma=\pm1`; see `filters.filter_functions`. As with
+        :math:`X`, this holds for :math:`m,m'\neq0`.
+
+        This is the reference against which `apply_variable_time_shift_first`
+        is tested. The shift itself does not call this method.
+
+        Parameters
+        ----------
+        filter_tables : jnp.array
+            The tables returned by `build_time_delay_filter_interpolants`,
+            dtype=float, shape=(6, 2L+1, num_interp_points).
+        n_out : jnp.array
+            Output time indices :math:`n'`. Array, dtype=int, shape=(Nt,)
+        m_out : jnp.array
+            Output freq indices :math:`m'`. Array, dtype=int, shape=(Nf,)
+        l : int
+            Time lag index, :math:`l=n-n'`.
+        sigma : int
+            Freq lag, :math:`\sigma=m'-m`. This should be :math:`0` or
+            :math:`\pm 1`
+        delta : jnp.array
+            The delay at each output row, :math:`\delta_{n'}`. Array,
+            dtype=float, shape=(Nt,)
+
+        Returns
+        -------
+        K : jnp.array
+            The K coefficients. Array, dtype=float, shape=(Nt, Nf)
+        """
+        n_in = n_out + l
+        m_in = m_out - sigma
+
+        # C_{nm} C*_{n'm'}
+        parity = (1j)**((n_in[:, jnp.newaxis] + m_in[jnp.newaxis, :]) % 2) * \
+                 jnp.conjugate((1j)**((n_out[:, jnp.newaxis]
+                                       + m_out[jnp.newaxis, :]) % 2))
+
+        lag = jnp.array([l])
+        Tp, T, dTp, dT, Q, dQ = (
+            self._interp_filter(table, lag, delta)[0][:, jnp.newaxis]
+            for table in filter_tables)
+
+        F, dF = (T, dT) if sigma == 0 else (Tp, dTp)
+
+        x = (l - delta/self.dT)[:, jnp.newaxis]
+        c = m_in[jnp.newaxis, :] + 0.5*sigma
+        i_pi = 1j*jnp.pi
+
+        K = 0.5 * parity * jnp.exp(i_pi*c*x) \
+                * (-(1 + i_pi*c*x)*F - x*dF + sigma*(c*Q + dQ/i_pi))
+
+        return jnp.real(K)
 
     @partial(jax.jit, static_argnums=0)
     def apply_variable_time_shift(self,
@@ -1831,7 +1910,7 @@ class WDM_transform:
         ----------
         filter_tables : jnp.array
             The tables returned by `build_time_delay_filter_interpolants`,
-            dtype=float, shape=(2, 2L+1, num_interp_points).
+            dtype=float, shape=(6, 2L+1, num_interp_points).
         wdm_coeff : jnp.array
             WDM coefficient grid. Array, dtype=float, shape=(Nt,Nf)
         delta : jnp.array
@@ -1982,6 +2061,157 @@ class WDM_transform:
         acc = jnp.zeros((self.Nt, self.Nf), dtype=wdm_coeff.dtype)
 
         # l runs from +L down to -L: about 8% faster on XLA:CPU than ascending
+        for i in reversed(range(2*max_lag_L + 1)):
+            acc = body(i, acc)
+
+        return acc
+
+    @partial(jax.jit, static_argnums=0)
+    def apply_variable_time_shift_first(self,
+                                        filter_tables : jnp.array,
+                                        wdm_coeff : jnp.array,
+                                        delta : jnp.array,
+                                        delta_dot : jnp.array) -> jnp.array:
+        r"""
+        Perform the variable time shift to first order in the delay rate,
+
+        .. math::
+
+            \tilde{\omega}_{n'm'} = \sum_{l=-L}^{L} \sum_{\sigma=-1}^{1}
+             \omega_{nm} \left[ X_{nn';mm'}(\delta_{n'})
+             + \dot{\delta}_{n'} K_{nn';mm'}(\delta_{n'}) \right] ,
+             \qquad n=n'+l , \quad m=m'-\sigma .
+
+        This takes the delay to be linear across each output atom,
+        :math:`\delta(t)\approx\delta_{n'}+\dot{\delta}_{n'}(t-t_{n'})`, where
+        `apply_variable_time_shift` takes it to be constant. The conventions,
+        the sign of the delay, the periodic wrapping and the layout of the lag
+        sum are those of `apply_variable_time_shift`.
+
+        The matrix elements are the ones written out plainly in
+        `time_delay_matrix_X` and `delay_rate_matrix_K`. As in the zeroth-order
+        shift, the general expressions are used in every column, so elements
+        that touch :math:`m=0` or :math:`m'=0` are not reliable.
+
+        Parameters
+        ----------
+        filter_tables : jnp.array
+            The tables returned by `build_time_delay_filter_interpolants`,
+            dtype=float, shape=(6, 2L+1, num_interp_points).
+        wdm_coeff : jnp.array
+            WDM coefficient grid. Array, dtype=float, shape=(Nt, Nf)
+        delta : jnp.array
+            The delay at each output row, :math:`\delta_{n'}`. Array,
+            dtype=float, shape=(Nt,)
+        delta_dot : jnp.array
+            The time derivative of the delay at each output row,
+            :math:`\dot{\delta}_{n'}`, dimensionless. Array, dtype=float,
+            shape=(Nt,)
+
+        Returns
+        -------
+        shifted_wdm_coeff : jnp.array
+            Shifted wdm_coefficients. Array, dtype=float, shape=(Nt, Nf)
+        """
+        max_lag_L = (filter_tables.shape[1] - 1)//2
+
+        n_out = jnp.arange(self.Nt)
+        m_out = jnp.arange(self.Nf)
+
+        # (-1)^n' and (-1)^m', kept rank-1 so they never form a grid
+        sign_n = jnp.where(n_out % 2 == 0, 1.0, -1.0)[:, jnp.newaxis]
+        sign_m = jnp.where(m_out % 2 == 0, 1.0, -1.0)[jnp.newaxis, :]
+
+        # cos and sin of the sigma=0 carrier; the sidebands differ by the
+        # rank-1 half-bin phase, folded into the weights below
+        theta = 2*jnp.pi*self.dF*jnp.outer(delta, m_out)
+        cos_t, sin_t = jnp.cos(theta), jnp.sin(theta)
+        half = jnp.pi*self.dF*delta[:, jnp.newaxis]
+        cos_h, sin_h = jnp.cos(half), jnp.sin(half)
+
+        # every lag at once: shape (2L+1, Nt), no Nf axis
+        lags = jnp.arange(-max_lag_L, max_lag_L + 1)
+        Tp, T, dTp, dT, Q, dQ = (self._interp_filter(table, lags, delta)
+                                 for table in filter_tables)
+        x = lags[:, jnp.newaxis] - delta[jnp.newaxis, :]/self.dT
+        half_rate = 0.5*delta_dot
+
+        # cyclic extension by L rows and one column, as in
+        # `apply_variable_time_shift`
+        cyclic_ext = jnp.concatenate([wdm_coeff[-max_lag_L:],
+                                      wdm_coeff,
+                                      wdm_coeff[:max_lag_L]], axis=0)
+        cyclic_ext = jnp.concatenate([cyclic_ext[:, -1:],
+                                      cyclic_ext,
+                                      cyclic_ext[:, :1]], axis=1)
+
+        # (1j)**l for l modulo 4, as (real, imaginary) pairs
+        i_pow = ((1., 0.), (0., 1.), (-1., 0.), (0., -1.))
+
+        def filter_factor(sigma):
+            r"""
+            X + delta_dot K is Re[S exp(i phi) (R + iJ)], where S exp(i phi) is
+            the phase of X and R + iJ replaces its filter. Both parts are
+            linear in the output band, R = R0 + m' R1 and J = J0 + m' J1.
+            Returns R0, R1, J0, J1, each of shape (2L+1, Nt).
+            """
+            F, dF = (T, dT) if sigma == 0 else (Tp, dTp)
+
+            # the band midpoint is c = m' - sigma/2
+            R0 = F - half_rate*(F + x*dF)
+            J1 = half_rate*jnp.pi*x*F
+            if sigma == 0:
+                return R0, 0.0*F, 0.0*F, J1
+
+            R0 = R0 - half_rate*0.5*Q
+            R1 = half_rate*sigma*Q
+            J0 = half_rate*sigma*dQ/jnp.pi - 0.5*sigma*J1
+            return R0, R1, J0, J1
+
+        factors = {sigma: filter_factor(sigma) for sigma in (-1, 0, 1)}
+
+        def phase_weights(l, sigma):
+            r"""
+            The weights a, b of `cos_t` and `sin_t` in Re[S exp(i phi)],
+            derived in `apply_variable_time_shift`. The sidebands carry a
+            further factor (-1)^m', applied in `body`.
+            """
+            re, im = (1., 0.) if sigma == 0 else i_pow[(sigma*l) % 4]
+            cos_s = 1.0 if sigma == 0 else cos_h
+            sin_s = 0.0 if sigma == 0 else sigma*sin_h
+
+            if (l + sigma) % 2 == 0:
+                return re*cos_s + im*sin_s, re*sin_s - im*cos_s
+            return sign_n*(im*cos_s - re*sin_s), sign_n*(re*cos_s + im*sin_s)
+
+        def body(i, acc):
+            l = i - max_lag_L
+
+            # omega_{(n'+l)(m'-sigma)}, as in `apply_variable_time_shift`
+            rows = jax.lax.dynamic_slice_in_dim(cyclic_ext, max_lag_L + l,
+                                                self.Nt, axis=0)
+
+            total = 0.0
+            for sigma in (-1, 0, 1):
+                coeff = jax.lax.slice_in_dim(rows, 1 - sigma,
+                                             1 - sigma + self.Nf, axis=1)
+
+                a, b = phase_weights(l, sigma)
+                R0, R1, J0, J1 = (part[i][:, jnp.newaxis]
+                                  for part in factors[sigma])
+
+                # multiplying S exp(i phi) by i takes (a, b) to (b, -a)
+                cos_weight = (a*R0 + b*J0) + m_out*(a*R1 + b*J1)
+                sin_weight = (b*R0 - a*J0) + m_out*(b*R1 - a*J1)
+                term = coeff*(cos_t*cos_weight + sin_t*sin_weight)
+
+                total = total + (term if sigma == 0 else term*sign_m)
+
+            return acc + total
+
+        acc = jnp.zeros((self.Nt, self.Nf), dtype=wdm_coeff.dtype)
+
+        # l runs from +L down to -L, as in `apply_variable_time_shift`
         for i in reversed(range(2*max_lag_L + 1)):
             acc = body(i, acc)
 

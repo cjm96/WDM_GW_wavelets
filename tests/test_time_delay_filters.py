@@ -2,7 +2,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.integrate import quad
-from scipy.special import betainc
+from scipy.special import beta, betainc
 
 import WDM
 from WDM.code.discrete_wavelet_transform import WDM
@@ -446,6 +446,201 @@ def test_filter_tables_match_the_defining_integrals():
 
     assert abs(computed[1, 0] - 1.0) < 1.0e-13, \
         f"T(0) = {computed[1, 0]}, not 1"
+
+
+def _window_derivative_in_bins(u, d=4, A_frac=0.25):
+    r"""
+    The derivative of `_window_in_bins`, written out independently of the
+    package.
+    """
+    B_frac = 1.0 - 2.0*A_frac
+    y = (abs(u) - A_frac)/B_frac
+    if not 0.0 < y < 1.0:
+        return 0.0
+    dnu_dy = (y*(1.0 - y))**(d - 1)/beta(d, d)
+    return -np.sign(u)*np.sin(0.5*np.pi*betainc(d, d, y)) \
+                * 0.5*np.pi*dnu_dy/B_frac
+
+
+def test_first_order_filter_tables_match_the_defining_integrals():
+    r"""
+    The filter :math:`Q` and the three derivatives with respect to :math:`x`
+    must equal their defining integrals, evaluated by adaptive quadrature.
+    """
+    xs = np.array([0.0, 0.31, -1.7, 4.5, 12.25, -25.5])
+    kinks = [-0.75, -0.25, 0.0, 0.25, 0.75]
+
+    W, dW = _window_in_bins, _window_derivative_in_bins
+    same = lambda u: W(u)**2
+    neighbour = lambda u: W(u - 0.5)*W(u + 0.5)
+    difference = lambda u: dW(u - 0.5)*W(u + 0.5) - W(u - 0.5)*dW(u + 0.5)
+
+    value = lambda u, x: np.cos(np.pi*u*x)
+    slope = lambda u, x: -np.pi*u*np.sin(np.pi*u*x)
+
+    cases = {2: ("dT'/dx", neighbour, slope), 3: ("dT/dx", same, slope),
+             4: ("Q", difference, value), 5: ("dQ/dx", difference, slope)}
+
+    computed = np.asarray(filter_functions(jnp.asarray(xs), 4, 0.25))
+
+    for index, (name, product, kernel) in cases.items():
+        for i, x in enumerate(xs):
+            integral = quad(lambda u: product(u)*kernel(u, x), -1.0, 1.0,
+                            points=kinks, limit=400, epsabs=1e-13)[0]
+
+            assert abs(computed[index, i] - integral) < 1.0e-11, \
+                f"{name}({x}) = {computed[index, i]}, integral {integral}"
+
+
+def test_delay_rate_matrix_K_matches_direct_integral():
+    r"""
+    Compare the closed-form expressions in `delay_rate_matrix_K` against direct
+    numerical integration of the defining expression,
+
+    .. math::
+        K_{nn';mm'}(\delta)=\int\mathrm{d}t\,(t-t_{n'})\,
+                            \dot{g}_{nm}(t+\delta)\,g_{n'm'}(t) ,
+
+    for lags of both signs, both neighbouring bands and output rows of both
+    parities. The delay sits on a table node, so there is no interpolation
+    error. As for :math:`X`, both bands are kept inside
+    :math:`1\leq m\leq N_f-2`.
+    """
+    L, P = 4, 129
+    wdm = WDM.WDM_transform(dt=0.5, Nf=8, N=8*128)
+    tables = wdm.build_time_delay_filter_interpolants(L, P)
+
+    n_idx = jnp.arange(wdm.Nt)
+    m_idx = jnp.arange(wdm.Nf)
+    delta = wdm.dT*(-0.5 + 104/(P - 1))
+
+    i_omega = 2j*jnp.pi*jnp.fft.fftfreq(wdm.N, d=wdm.dt)
+
+    def shifted_derivative(g):
+        return jnp.real(jnp.fft.ifft(i_omega*jnp.exp(i_omega*delta)
+                                     * jnp.fft.fft(g)))
+
+    for l in range(-3, 4):
+        for sigma in (-1, 0, 1):
+            K = wdm.delay_rate_matrix_K(tables, n_idx, m_idx, l, sigma,
+                                        jnp.full(wdm.Nt, delta))
+
+            for n_out in (64, 65):
+                for m_out in range(1, wdm.Nf-1):
+
+                    n_in, m_in = n_out + l, m_out - sigma
+
+                    if not 1 <= m_in <= wdm.Nf-2:
+                        continue
+
+                    K_direct = wdm.dt*jnp.sum(
+                                    (wdm.times - n_out*wdm.dT)
+                                    * shifted_derivative(wdm.gnm(n_in, m_in))
+                                    * wdm.gnm(n_out, m_out))
+
+                    assert jnp.abs(K[n_out, m_out] - K_direct) < 1.0e-6, \
+                        "K does not match the direct integral: " + \
+                        f"{n_out=} {m_out=} {l=} {sigma=}, " + \
+                        f"expression={K[n_out, m_out]}, integral={K_direct}"
+
+
+def test_first_order_shift_matches_X_and_K_reference():
+    r"""
+    `apply_variable_time_shift_first` must reproduce the sum over
+    :math:`X+\dot{\delta}K` assembled explicitly from `time_delay_matrix_X`
+    and `delay_rate_matrix_K`. The rate is of order one, so that :math:`K` is
+    not a small part of the answer.
+    """
+    L = 5
+    wdm = WDM.WDM_transform(dt=0.5, Nf=8, N=8*32)
+    tables = wdm.build_time_delay_filter_interpolants(L, 65)
+
+    n_idx = jnp.arange(wdm.Nt)
+    m_idx = jnp.arange(wdm.Nf)
+
+    wdm_coeff = jax.random.normal(jax.random.PRNGKey(1), (wdm.Nt, wdm.Nf))
+    delta = 1.3*wdm.dT*jnp.sin(n_idx/5.0)
+    delta_dot = jnp.cos(n_idx/3.0)
+
+    reference = jnp.zeros((wdm.Nt, wdm.Nf))
+    for l in range(-L, L+1):
+        for sigma in (-1, 0, 1):
+            args = (tables, n_idx, m_idx, l, sigma, delta)
+            element = wdm.time_delay_matrix_X(*args) \
+                + delta_dot[:, jnp.newaxis]*wdm.delay_rate_matrix_K(*args)
+
+            # omega_{(n'+l)(m'-sigma)}, wrapped periodically
+            coeff = jnp.roll(wdm_coeff, shift=(-l, sigma), axis=(0, 1))
+
+            reference = reference + coeff*element
+
+    shifted = wdm.apply_variable_time_shift_first(tables, wdm_coeff, delta,
+                                                  delta_dot)
+
+    eps = jnp.max(jnp.abs(shifted - reference))/jnp.max(jnp.abs(reference))
+
+    assert eps < 1.0e-12, \
+        f"the kernel does not match the explicit sum over X and K: {eps=}"
+
+
+def test_first_order_shift_reduces_to_zeroth_order():
+    r"""
+    With zero delay rate the first-order shift must equal
+    `apply_variable_time_shift`, including in the :math:`m=0` column.
+    """
+    wdm = WDM.WDM_transform(dt=0.5, Nf=16, N=16*64)
+    tables = wdm.build_time_delay_filter_interpolants(25, 65)
+
+    wdm_coeff = jax.random.normal(jax.random.PRNGKey(2), (wdm.Nt, wdm.Nf))
+    delta = 2.2*wdm.dT*jnp.sin(jnp.arange(wdm.Nt)/7.0)
+
+    zeroth = wdm.apply_variable_time_shift(tables, wdm_coeff, delta)
+    first = wdm.apply_variable_time_shift_first(tables, wdm_coeff, delta,
+                                                jnp.zeros(wdm.Nt))
+
+    eps = jnp.max(jnp.abs(first - zeroth))/jnp.max(jnp.abs(zeroth))
+
+    assert eps < 1.0e-13, \
+        f"the shifts differ at zero delay rate: {eps=}"
+
+
+def test_first_order_shift_improves_a_varying_delay():
+    r"""
+    An off-bin tone with a linearly varying delay, :math:`h(t+\delta(t))`,
+    transformed directly, against the shifted coefficients of :math:`h(t)`.
+    The zeroth-order error is linear in the delay rate and the first-order
+    error is quadratic, so doubling the rate must double the one and quadruple
+    the other.
+
+    The Gaussian envelope takes the tone smoothly to zero at both ends of the
+    record; a sharp cut would leak power into the :math:`m=0` column.
+    """
+    wdm = WDM.WDM_transform(dt=4.0, Nf=50, N=50*256)
+    tables = wdm.build_time_delay_filter_interpolants(25, 257)
+
+    tone = lambda t: jnp.exp(-0.5*((t - 0.5*wdm.T)/(wdm.T/12.0))**2) \
+                        * jnp.cos(2*jnp.pi*25.4*wdm.dF*t + 0.3)
+    w = wdm.dwt(tone(wdm.times))
+    tn = jnp.arange(wdm.Nt)*wdm.dT
+
+    errors = []
+    for rate in (2.0e-4, 4.0e-4):
+        delay = lambda t: 30.0 + rate*(t - 0.5*wdm.T)
+        exact = wdm.dwt(tone(wdm.times + delay(wdm.times)))
+
+        zeroth = wdm.apply_variable_time_shift(tables, w, delay(tn))
+        first = wdm.apply_variable_time_shift_first(tables, w, delay(tn),
+                                                    jnp.full(wdm.Nt, rate))
+
+        errors.append([float(jnp.linalg.norm(shifted - exact)
+                             / jnp.linalg.norm(exact))
+                       for shifted in (zeroth, first)])
+
+    (zeroth_half, first_half), (zeroth_full, first_full) = errors
+
+    assert first_full < 0.1*zeroth_full, f"no improvement: {errors=}"
+    assert 1.8 < zeroth_full/zeroth_half < 2.2, f"not linear: {errors=}"
+    assert 3.5 < first_full/first_half < 4.5, f"not quadratic: {errors=}"
 
 
 def test_filter_tables_are_the_same_for_every_tiling():

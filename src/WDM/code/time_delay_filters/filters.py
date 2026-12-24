@@ -1,7 +1,8 @@
 import numpy as np
 import jax.numpy as jnp
+from jax.scipy.special import beta
 
-from WDM.code.utils.Meyer import Meyer
+from WDM.code.utils.Meyer import Meyer, nu_d
 
 
 #: Gauss-Legendre nodes on each smooth piece of the window, before the extra
@@ -34,6 +35,36 @@ def window_in_bins(u : jnp.array, d : int, A_frac : float) -> jnp.array:
                                     A_frac*two_pi, (1.-2.*A_frac)*two_pi)
 
 
+def window_derivative_in_bins(u : jnp.array,
+                              d : int,
+                              A_frac : float) -> jnp.array:
+    r"""
+    The derivative :math:`\Phi'(u)=\mathrm{d}\Phi/\mathrm{d}u` of
+    `window_in_bins`. It is non-zero only on the roll-off,
+    :math:`A<|u|<A+B`.
+
+    Parameters
+    ----------
+    u : jnp.ndarray
+        Frequency in units of :math:`\Delta F`.
+    d : int
+        Steepness parameter of the window.
+    A_frac : float
+        Bandwidth fraction of the flat top.
+
+    Returns
+    -------
+    dPhi : jnp.ndarray
+        The derivative, shaped like `u`.
+    """
+    u = jnp.asarray(u)
+    B_frac = 1. - 2.*A_frac
+    y = jnp.clip((jnp.abs(u) - A_frac)/B_frac, 0., 1.)
+    dnu_dy = (y*(1. - y))**(d - 1) / beta(d, d)
+    return -jnp.sign(u) * 0.5*jnp.pi*dnu_dy/B_frac \
+                * jnp.sin(0.5*jnp.pi*nu_d(y, d))
+
+
 def _quadrature(kinks : list, x_max : float) -> tuple:
     r"""
     Gauss-Legendre nodes and weights on each interval between consecutive
@@ -58,11 +89,23 @@ def filter_functions(x : jnp.array, d : int, A_frac : float) -> jnp.array:
         T'(x)=\int\mathrm{d}u\,\Phi\left(u-\tfrac12\right)
                               \Phi\left(u+\tfrac12\right)\cos(\pi u x) ,
 
-    with :math:`\Phi` the window in units of :math:`\Delta F`
-    (`window_in_bins`). These are :math:`T_{\ell}(\delta)` and
-    :math:`T'_{\ell}(\delta)` for every tiling: they depend on the window
-    shape alone. Both integrands are even and smooth between the window's
-    kinks, so each is a Gauss-Legendre sum over :math:`u\geq0`, split there.
+    .. math::
+        Q(x)=\int\mathrm{d}u\,\left[
+             \Phi'\left(u-\tfrac12\right)\Phi\left(u+\tfrac12\right)
+            -\Phi\left(u-\tfrac12\right)\Phi'\left(u+\tfrac12\right)
+             \right]\cos(\pi u x) ,
+
+    and their derivatives with respect to :math:`x`. Here :math:`\Phi` is the
+    window in units of :math:`\Delta F` (`window_in_bins`) and :math:`\Phi'`
+    its derivative. These are :math:`T_{\ell}(\delta)`,
+    :math:`T'_{\ell}(\delta)` and :math:`\Delta F\,Q^{+1}_{\ell}(\delta)` for
+    every tiling: they depend on the window shape alone. The filter for the
+    other neighbouring band is :math:`Q^{-1}_{\ell}=-Q^{+1}_{\ell}`, and a
+    delay derivative is
+    :math:`\partial_{\delta}=-\Delta T^{-1}\,\mathrm{d}/\mathrm{d}x`.
+
+    Every window product is even and smooth between the window's kinks, so
+    each integral is a Gauss-Legendre sum over :math:`u\geq0`, split there.
 
     Parameters
     ----------
@@ -76,7 +119,9 @@ def filter_functions(x : jnp.array, d : int, A_frac : float) -> jnp.array:
     Returns
     -------
     filters : jnp.ndarray
-        shape=(2,)+x.shape. Index 0 is :math:`T'`, index 1 is :math:`T`.
+        shape=(6,)+x.shape. In order: :math:`T'`, :math:`T`,
+        :math:`\mathrm{d}T'/\mathrm{d}x`, :math:`\mathrm{d}T/\mathrm{d}x`,
+        :math:`Q`, :math:`\mathrm{d}Q/\mathrm{d}x`.
     """
     x = jnp.asarray(x)
     x_max = float(jnp.max(jnp.abs(x))) if x.size else 0.0
@@ -95,12 +140,21 @@ def filter_functions(x : jnp.array, d : int, A_frac : float) -> jnp.array:
     up, wp = _quadrature(sorted(kinks), x_max)
     weights_Tp = wp * window_in_bins(up - 0.5, d, A_frac) \
                     * window_in_bins(up + 0.5, d, A_frac)
+    weights_Q = wp * (window_derivative_in_bins(up - 0.5, d, A_frac)
+                      * window_in_bins(up + 0.5, d, A_frac)
+                      - window_in_bins(up - 0.5, d, A_frac)
+                      * window_derivative_in_bins(up + 0.5, d, A_frac))
 
     flat = x.reshape(-1)
-    T = 2.*jnp.cos(jnp.pi*jnp.outer(flat, u)) @ weights_T
-    Tp = 2.*jnp.cos(jnp.pi*jnp.outer(flat, up)) @ weights_Tp
+    phase, phase_p = jnp.pi*jnp.outer(flat, u), jnp.pi*jnp.outer(flat, up)
+    cos, cos_p = 2.*jnp.cos(phase), 2.*jnp.cos(phase_p)
+    sin, sin_p = 2.*jnp.sin(phase), 2.*jnp.sin(phase_p)
 
-    return jnp.stack([Tp, T]).reshape((2,) + x.shape)
+    T, dT = cos @ weights_T, -sin @ (jnp.pi*u*weights_T)
+    Tp, dTp = cos_p @ weights_Tp, -sin_p @ (jnp.pi*up*weights_Tp)
+    Q, dQ = cos_p @ weights_Q, -sin_p @ (jnp.pi*up*weights_Q)
+
+    return jnp.stack([Tp, T, dTp, dT, Q, dQ]).reshape((6,) + x.shape)
 
 
 def build_filter_tables(lags : jnp.array,
@@ -108,9 +162,9 @@ def build_filter_tables(lags : jnp.array,
                         d : int,
                         A_frac : float) -> jnp.array:
     r"""
-    Evaluate both time-delay filters on a grid of lags and delays,
-    :math:`T_{\ell}(\delta)=T(\ell-\delta/\Delta T)` and likewise for
-    :math:`T'`; see `filter_functions`.
+    Evaluate the time-delay filters on a grid of lags and delays,
+    :math:`T_{\ell}(\delta)=T(\ell-\delta/\Delta T)` and likewise for the
+    others; see `filter_functions`.
 
     Parameters
     ----------
@@ -126,8 +180,7 @@ def build_filter_tables(lags : jnp.array,
     Returns
     -------
     tables : jnp.ndarray
-        shape=(2, A, B). Index 0 is :math:`T'_{\ell}`, index 1 is
-        :math:`T_{\ell}`.
+        shape=(6, A, B), ordered as in `filter_functions`.
     """
     x = jnp.asarray(lags)[:, jnp.newaxis] \
             - jnp.asarray(delta_over_dT)[jnp.newaxis, :]
