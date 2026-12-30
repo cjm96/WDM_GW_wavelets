@@ -35,18 +35,18 @@ The instrumental noise will not remain stationary over these time scales.
 Additionally, the detectors will move and rotate appreciably over these time scales, complicating the modelling of the instrument response.
 
 These challenges motivate the development of time-frequency methods for GW data analysis.
-The Wilson-Daubechies-Meyer (WDM) wavelet basis introduced by `@Necula:2012`, and previously used in a GW context by Coherent WaveBurst (cWB) (see, for example, `@Klimenko:2016` and `@Drago:2021`), has been identified as a promising set of basis functions for this purpose by `@Cornish:2020`. 
-The WDM wavelets expand a time series signal $x(t)$ of length $N$ using a discrete, orthogonal basis of wave packets,
+The Wilson-Daubechies-Meyer (WDM) wavelet basis has been identified as a promising set of basis functions for gravitational-wave data analysis [@Cornish:2020]. 
+The WDM wavelets have been introduced by @Necula:2012 and previously used in gravitational-wave (GW) contexts by Coherent WaveBurst (cWB) [@Klimenko:2016; @Drago:2021]. The WDM wavelets expand a time series signal $x(t)$ of length $N$ using a discrete, orthogonal basis of wave packets,
 \begin{equation}
     x(t) = \sum_{n=0}^{N_t-1}\; \sum_{m=0}^{N_f-1} \, w_{nm} \, g_{nm}(t) \, ,
 \end{equation}
-where $N=N_tN_f$ and the basis functions $g_{nm}$ are localised in time around $t_n=n\Delta T$ and have compact support in frequency around $f_m=m\Delta F$. 
-The quantities $\Delta T$ and $\Delta F$ are the wavelet time and frequency resolutions respectively; 
+where $N=N_tN_f$ and the basis functions $g_{nm}$ are localised in time around $t_n=n\Delta T$ and have compact support in frequency around $f_m=m\Delta F$.
+The quantities $\Delta T$ and $\Delta F$ are the wavelet time and frequency resolutions respectively;
 one may be chosen freely while the other is constrained by $\Delta T \Delta F = 1/2$.
 The WDM basis maps the time series onto a regular grid of pixels that cover the time-frequency plane uniformly (see figure \autoref{fig:time_freq_plane}).
 The discrete WDM wavelet transform can be written in a form that makes its computational cost comparable to that of a fast Fourier transform.
 
-GW data analysis often requires introducing time delays between different detectors or data streams, either to synchronize them with respect to a particular sky location or to eliminate a common noise source. 
+GW data analysis often requires introducing time delays between different detectors or data streams, either to synchronize them with respect to a particular sky location or to eliminate a common noise source.
 A key property of the WDM wavelets is the existence of analytic time-delay filters which allow time delays to be performed in the time-frequency domain. 
 
 ![Example WDM wavelets plotted in both time (top) and frequency (right) domains. The  time-frequency grid shows where the wavelets have support. Figure reproduced from the package documentation.\label{fig:time_freq_plane}](wavelets_TF.png)
@@ -66,14 +66,14 @@ Additionally, to allow for Bayesian data analysis to be performed in the time-fr
 # State of the field
 
 
-The WDM wavelets have been used previously in the context of GW data analysis (see, for example, `@Necula:2012`, `@Klimenko:2016` and @`Drago:2021`).
-However, `@Cornish:2020` was the first to advocate the benefits of this particular wavelet family for performing GW data analysis in the LISA context. 
-`@Cornish:2020` gives only brief mathematical details of the WDM wavelets (for example, it does not discuss the special handling needed for the $m=0$ coefficients which store the zero and Nyquist frequency components of the signal) and directs the reader to `@Necula:2012` for these details.
-`@Cornish:2020` includes C code [GitHub](https://github.com/eXtremeGravityInstitute/WDM_Transform) for performing the wavelet transform.
+The WDM wavelets have been used previously in the context of GW data analysis [@Necula:2012; @Klimenko:2016; @Drago:2021].
+@Cornish:2020 was the first to advocate the benefits of this particular wavelet family for performing GW data analysis in the LISA context.
+@Cornish:2020 gives only brief mathematical details of the WDM wavelets (for example, it does not discuss the special handling needed for the $m=0$ coefficients which store the zero and Nyquist frequency components of the signal) and directs the reader to @Necula:2012 for these details.
+@Cornish:2020 includes C code [GitHub](https://github.com/eXtremeGravityInstitute/WDM_Transform) for performing the wavelet transform.
 
 Multiple groups are actively investigating the use of WDM wavelets for GW data analysis.
-While this `WDM_GW_Wavelets` package was being developed, the preprints `@Johnson:2026` and `@Vajpeyi:2026` appeared. 
-`@Vajpeyi:2026` is accompanied by a public package [GitHub](https://github.com/pywavelet/wdm_transform) that implements the WDM transform (but currently not the filters).
+While this WDM_GW_Wavelets package was being developed, the preprints [@Johnson:2026] and [@Vajpeyi:2026] appeared.
+@Vajpeyi:2026 is accompanied by a public package [GitHub](https://github.com/pywavelet/wdm_transform) that implements the WDM transform (but currently not the filters).
 
 `WDM_GW_Wavelets` provides a well-documented and stable reference implementation that combines both the WDM transform and the time-delay filters with JAX compatibility in a single package.
 `WDM_GW_Wavelets` also enables the use of Bayesian inference algorithms that require access to derivatives through JAX's automatic differentiation (autodiff) functionality.
@@ -86,9 +86,9 @@ JAX is used throughout as this allows the code to be run on different backends (
 
 # Research impact statement
 
-`WDM_GW_Wavelets` is being actively used in the context of the UK LISA Ground Segment for the development of tools to address data analysis challenges for LISA, including the global fit. 
-The first publication by the authors to use this package focuses on modelling the LISA response function to GWs (`@Kinowski:2026` and [GitHub](https://github.com/tomaszkinowski/WDM_LISAresponse).
-`WDM_GW_Wavelets` has also been used to make comparisons with the results of other authors and codes (`@Vajpeyi:2026` and [GitHub](https://github.com/pywavelet/wdm_transform).
+WDM_GW_Wavelets is being actively used in the context of the UK LISA Ground Segment for the development of tools to address data analysis challenges for LISA, including the global fit.
+The first publication by the authors to use this package focuses on modelling the LISA response function to GWs [@Kinowski:2026] and [GitHub](https://github.com/tomaszkinowski/WDM_LISAresponse).
+WDM_GW_Wavelets has also been used to make comparisons with the results of other authors and codes [@Vajpeyi:2026] and [GitHub](https://github.com/pywavelet/wdm_transform).
 
 # AI usage disclosure
 
